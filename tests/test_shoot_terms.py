@@ -2,7 +2,7 @@ import json
 from pathlib import Path
 from unittest import TestCase
 
-from locationclause.schema import PermitQuestion, PermittedPassage, PermitReview
+from locationclause.schema import PermitQuestion, PermittedPassage, PermitReview, terms
 from locationclause.shoot_terms import service
 from locationclause.shoot_terms import rewrite as engine
 
@@ -69,3 +69,43 @@ class TestBusinessRules(TestCase):
         service.evaluate(result, [one, two])
         self.assertEqual(result.restricted_hits['alias_cycle_stopped'], 1)
         self.assertEqual(len(result.scene_terms), len(set(result.scene_terms)))
+
+    def test_multi_hop_aliases_expand_through_the_glossary(self):
+        # A colloquial form must reach canonical terms two hops away so the inverted
+        # index can answer the night-shoot question from alias-only postings.
+        chain = [
+            {'ref': 'hop-0', 'form': '夜拍', 'expansions': ['夜班拍摄'], 'scope': 'desk', 'priority': 4, 'starts': 19700},
+            {'ref': 'hop-1', 'form': '夜班拍摄', 'expansions': ['夜间拍摄'], 'scope': 'desk', 'priority': 3, 'starts': 19700},
+            {'ref': 'hop-2', 'form': '夜间拍摄', 'expansions': ['场地许可'], 'scope': 'desk', 'priority': 2, 'starts': 19700},
+        ]
+        result = incoming()
+        service.evaluate(result, chain)
+        self.assertIn('夜拍', result.root_terms)
+        for expected in ('夜班拍摄', '夜间拍摄', '场地许可'):
+            self.assertIn(expected, result.scene_terms)
+        self.assertEqual(result.restricted_hits.get('alias_cycle_stopped', 0), 0)
+
+    def test_ring_with_extra_nodes_stops_expansion_without_looping(self):
+        chain = [
+            {'ref': 'ring-0', 'form': '夜拍', 'expansions': ['夜班拍摄'], 'scope': 'desk', 'priority': 4, 'starts': 19700},
+            {'ref': 'ring-1', 'form': '夜班拍摄', 'expansions': ['夜间拍摄'], 'scope': 'desk', 'priority': 3, 'starts': 19700},
+            {'ref': 'ring-2', 'form': '夜间拍摄', 'expansions': ['夜拍'], 'scope': 'desk', 'priority': 2, 'starts': 19700},
+        ]
+        result = incoming()
+        service.evaluate(result, chain)
+        self.assertGreaterEqual(result.restricted_hits['alias_cycle_stopped'], 1)
+        self.assertEqual(len(result.scene_terms), len(set(result.scene_terms)))
+
+    def test_expansion_budget_overflow_keeps_original_root_terms(self):
+        # Even when the alias fan-out exceeds the expansion budget, the operator's own
+        # wording must survive so its inverted-index postings still produce direct hits.
+        wide = [{'ref': 'root-rule', 'form': '夜拍', 'expansions': ['夜班拍摄'],
+                 'scope': 'desk', 'priority': 4, 'starts': 19700}]
+        wide += [{'ref': f'wide-{index:02d}', 'form': f'夜班拍摄',
+                  'expansions': [f'扩展词{index:02d}'], 'scope': 'desk',
+                  'priority': 1, 'starts': 19700} for index in range(25)]
+        result = incoming()
+        service.evaluate(result, wide)
+        self.assertIn('夜拍', result.scene_terms)
+        self.assertEqual(result.root_terms, tuple(dict.fromkeys(terms(result.permit_trace['rewritten']))))
+        self.assertLessEqual(len(result.scene_terms), 40)

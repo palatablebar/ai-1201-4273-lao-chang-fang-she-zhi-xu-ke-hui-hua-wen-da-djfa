@@ -13,6 +13,8 @@ class Shelf:
         if not valid:
             return
         query = tuple(dict.fromkeys(frame.scene_terms))
+        roots = tuple(dict.fromkeys(frame.root_terms)) or query
+        alias_terms = tuple(token for token in query if token not in roots)
         vocabulary = {row.ref: Counter(re.findall(r'[^\W_]+',phrase(row.label+' '+row.field))) for row in valid}
         df = Counter(symbol for tokens in vocabulary.values() for symbol in query if tokens[symbol])
         document_mean = sum(sum(count.values()) for count in vocabulary.values())/len(valid)
@@ -24,15 +26,26 @@ class Shelf:
             aliases = {word for text in record.keywords for word in terms(text)}
             length = sum(counts.values())
             hits = {}
+            root_weight, alias_weight = 0.0, 0.0
             for token in query:
                 occurrences = counts[token] + int(token in aliases)
                 if not occurrences:
                     continue
                 importance = log1p((len(valid) - df[token] + .5)/(df[token] + .5))
                 saturation = occurrences*2.1/(occurrences + 1.1*(.65 + .35*length/max(1,document_mean)))
-                hits[token] = importance*saturation*(1.3 if token in title else 1)
+                contribution = importance*saturation*(1.3 if token in title else 1)
+                hits[token] = contribution
+                if token in roots:
+                    root_weight += contribution
+                else:
+                    alias_weight += contribution
             if hits:
-                yield record, sum(hits.values()) / max(1,len(query)) + .12*record.quality, hits
+                # The root lane is normalized only by the operator's own terms, so adding a
+                # new alias (or more alias terms) can never lower a previously qualifying
+                # direct hit. Alias evidence is a separate, non-negative bonus lane.
+                direct_score = root_weight / max(1, len(roots))
+                bonus_score = alias_weight / max(1, len(alias_terms))
+                yield record, direct_score + bonus_score + .12*record.quality, hits
 
 
 def lexical_candidates(frame, rows):

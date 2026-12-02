@@ -148,6 +148,7 @@ class PermittedPassage:
 class PermitReview:
     demand: PermitQuestion
     scene_terms: tuple[str, ...] = ()
+    root_terms: tuple[str, ...] = ()
     visible_passages: dict[str, PermittedPassage] = field(default_factory=dict)
     restricted_hits: Counter = field(default_factory=Counter)
     permit_versions: dict = field(default_factory=dict)
@@ -161,6 +162,9 @@ class PermitReview:
 
     def __post_init__(self):
         self.scene_terms = self.scene_terms or terms(self.demand.query)
+        # Without a rewrite pass, every query token is treated as an original (root) term,
+        # so callers that build frames directly keep the pre-alias scoring behaviour.
+        self.root_terms = self.root_terms or self.scene_terms
 
     def reject(self, reference, reason):
         if self.visible_passages.pop(reference, None) is not None:

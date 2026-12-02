@@ -68,3 +68,60 @@ class TestBusinessRules(TestCase):
         pairs = list(service.index_rows(ROWS))
         self.assertEqual(len(set(pairs)), len(pairs))
         self.assertGreater(len(pairs), len(ROWS))
+
+
+def passage_row(ref, label, field, keywords, quality=0.8):
+    return {'ref': ref, 'label': label, 'group': 'north', 'field': field,
+            'keywords': keywords, 'starts': 19700, 'ends': None, 'quality': quality,
+            'access_class': 'permit-site', 'clause_version': 'edition-x',
+            'location_code': 'east-yard', 'issued_at': 19700}
+
+
+class TestAliasScoring(TestCase):
+    def setUp(self):
+        self.frame = incoming()
+        self.frame.internal['grants'] = {'permit-site'}
+        self.frame.indexed = None
+
+    def score_of(self, rows, root_terms, alias_terms):
+        frame = incoming()
+        frame.internal['grants'] = {'permit-site'}
+        frame.indexed = None
+        frame.root_terms = tuple(root_terms)
+        frame.scene_terms = tuple(dict.fromkeys((*root_terms, *alias_terms)))
+        service.evaluate(frame, rows)
+        return frame
+
+    def test_new_alias_cannot_dilute_a_direct_hit_score(self):
+        # A direct hit that passes the evidence floor before a new alias is published must
+        # keep at least the same lexical score once alias-only terms join the query.
+        rows = [passage_row('direct', '夜拍限制条款', '夜拍 作业必须在封场前结束。', ['夜间拍摄'])]
+        before = self.score_of(rows, ('夜拍',), ())
+        after = self.score_of(rows, ('夜拍',), ('夜间拍摄', '场地许可', '布光'))
+        baseline = before.visible_passages['direct'].score
+        widened = after.visible_passages['direct'].score
+        self.assertGreaterEqual(widened, baseline)
+
+    def test_alias_only_bonus_never_turns_negative(self):
+        rows = [passage_row('alias-only', '南库布光补充说明',
+                            '场地许可 的补充说明适用于南库。', ['夜间拍摄'])]
+        frame = self.score_of(rows, ('夜拍',), ('夜间拍摄',))
+        self.assertIn('alias-only', frame.visible_passages)
+        self.assertGreater(frame.visible_passages['alias-only'].score, 0)
+
+    def test_root_hit_outranks_alias_only_match(self):
+        # Extra alias terms must not distort ordering: the clause carrying the operator's
+        # own word stays ahead of the alias-keyword-only supplement.
+        rows = [
+            passage_row('root-clause', '夜拍限制条款', '夜拍 作业必须在封场前结束。', ['夜间拍摄']),
+            passage_row('alias-clause', '南库布光补充说明', '场地许可 的补充说明适用于南库。', ['夜间拍摄']),
+        ]
+        frame = self.score_of(rows, ('夜拍',), ('夜间拍摄', '场地许可'))
+        ordered = [entry.ref for entry in frame.ordered()]
+        self.assertEqual(ordered[0], 'root-clause')
+
+    def test_token_in_both_sets_is_scored_as_root(self):
+        rows = [passage_row('mixed', '夜拍条款', '夜拍 夜间拍摄 须在封场前结束。', ['夜间拍摄'])]
+        frame = self.score_of(rows, ('夜拍', '夜间拍摄'), ())
+        self.assertIn('mixed', frame.visible_passages)
+        self.assertEqual(set(frame.visible_passages['mixed'].shoot_facts['matched']), {'夜间拍摄', '夜拍'})

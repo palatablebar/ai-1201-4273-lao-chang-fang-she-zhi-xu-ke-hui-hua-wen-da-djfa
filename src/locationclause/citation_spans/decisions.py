@@ -5,7 +5,10 @@ from ..schema import number
 from .contracts import applicable
 
 
-def quotes(field, scene_terms, settings):
+def quotes(field, scene_terms, settings, root_terms=None):
+    # When only one citation slot survives, fragments anchored on the operator's own
+    # wording must outrank fragments that only match alias-expanded terms.
+    root_cues = set(root_terms) if root_terms else set(scene_terms)
     candidates = []
     for segment in re.finditer(SENTENCE_PATTERN, field):
         raw = segment.group()
@@ -17,8 +20,10 @@ def quotes(field, scene_terms, settings):
         intersections = set(terms(snippet)) & scene_terms
         if len(intersections) < settings['minimum']:
             continue
-        candidates.append((len(intersections), offset, offset + len(snippet), snippet))
-    return sorted(candidates, key=lambda quote: (-quote[0], quote[1]))[:settings['sentences']]
+        root_hits = len(intersections & root_cues)
+        candidates.append((root_hits, len(intersections), offset, offset + len(snippet), snippet))
+    ranked = sorted(candidates, key=lambda quote: (-quote[0], -quote[1], quote[2]))[:settings['sentences']]
+    return [(coverage, start, end, snippet) for _, coverage, start, end, snippet in ranked]
 
 
 def evaluate_citations(frame, policies):
@@ -32,7 +37,7 @@ def evaluate_citations(frame, policies):
     cues = set(frame.scene_terms) | {word for text in additional for word in terms(text)}
     for ref, passage in list(frame.visible_passages.items()):
         version = passage.shoot_facts.get('clause_version')
-        fragments = quotes(passage.shoot_facts.get('field', ''), cues, cited.values)
+        fragments = quotes(passage.shoot_facts.get('field', ''), cues, cited.values, frame.root_terms)
         if not fragments or not version:
             frame.reject(ref, 'permit_no_evidence')
             continue

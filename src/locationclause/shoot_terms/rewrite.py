@@ -50,6 +50,9 @@ def rewrite(frame, rows):
     cleaned = strip_facets(frame, cleaned)
     dictionary = resolve_glossary(rows, frame.demand.scope, frame.demand.at)
     expansions, triggered, cycles = resolve_terms(cleaned, dictionary, matcher)
+    # Root tokens come straight from the request (or the carried follow-up clue); alias
+    # expansions must never be mistaken for the operator's own wording.
+    frame.root_terms = tuple(dict.fromkeys(terms(cleaned)))
     clue_tokens = (token for form in (cleaned, *expansions) for token in terms(form))
     frame.scene_terms = tuple(dict.fromkeys(clue_tokens))[:40]
     frame.permit_trace['rewritten'] = cleaned
